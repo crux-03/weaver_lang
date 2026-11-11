@@ -380,8 +380,11 @@ pub struct Registry {
     processors: HashMap<String, Box<dyn WeaverProcessor>>,
     /// Entity kinds a WTN input may declare a `Ref<...>` to. Held as
     /// a sorted set so an editor frontend gets a stable listing.
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     kinds: std::collections::BTreeSet<String>,
+    /// Modules by namespace; their processors answer `@[namespace.name()]`.
+    #[cfg(feature = "modules")]
+    modules: HashMap<String, crate::ast::doc::Module>,
 }
 
 impl Registry {
@@ -389,8 +392,10 @@ impl Registry {
         Self {
             commands: HashMap::new(),
             processors: HashMap::new(),
-            #[cfg(feature = "wtn")]
+            #[cfg(feature = "inputs")]
             kinds: std::collections::BTreeSet::new(),
+            #[cfg(feature = "modules")]
+            modules: HashMap::new(),
         }
     }
 
@@ -402,20 +407,48 @@ impl Registry {
     /// registry.register_kind("Character");
     /// assert!(registry.has_kind("Character"));
     /// ```
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     pub fn register_kind(&mut self, kind: impl Into<String>) {
         self.kinds.insert(kind.into());
     }
 
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     pub fn has_kind(&self, kind: &str) -> bool {
         self.kinds.contains(kind)
     }
 
     /// Every registered kind, sorted.
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
         self.kinds.iter().map(String::as_str)
+    }
+
+    /// Make a module's processors callable as `@[namespace.name(...)]`.
+    /// A module already under `namespace` is replaced.
+    ///
+    /// A module processor shadows a processor registered under the same
+    /// name. Exported values are not reachable this way: read them with
+    /// [`CompiledModule::values`](crate::CompiledModule::values) and expose
+    /// them through the host's [`EvalContext`].
+    #[cfg(feature = "modules")]
+    pub fn add_module(&mut self, namespace: impl Into<String>, module: crate::CompiledModule) {
+        self.modules.insert(namespace.into(), module.module);
+    }
+
+    #[cfg(feature = "modules")]
+    pub(crate) fn module_processor(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Option<&crate::ast::doc::ModuleProcessor> {
+        self.modules
+            .get(namespace)?
+            .exports
+            .iter()
+            .find_map(|e| match e {
+                crate::ast::doc::Export::Processor(f) if f.name == name => Some(f),
+                _ => None,
+            })
     }
 
     /// Register a command. If a command with the same name already exists,

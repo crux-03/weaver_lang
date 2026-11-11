@@ -27,7 +27,24 @@ value_doc = { SOI ~ ws ~ inputs_block? ~ ws ~ expr ~ ws ~ EOI }
 /// the line the document's value begins on.
 inputs_block = { "#inputs" ~ kw_end ~ (sep ~ input_decl)* ~ sep? }
 
+/// `//` lines directly above a declaration are its documentation. The
+/// grammar skips them as whitespace; the builder reads them back from the
+/// source between declarations.
 input_decl = { identifier ~ ws ~ ":" ~ ws ~ input_type ~ (ws ~ "=" ~ ws ~ expr)? }
+
+// ── Modules ─────────────────────────────────────────────────────────────
+//
+// A third entry rule: a list of exports. A value is an expression, as in a
+// WTN document; a processor's parameters are `#inputs` declarations and its
+// body is a text-mode template, closed by `{# endproc #}`. The body loses the
+// newline ending the signature line and the indent before `{# endproc #}`, as
+// a block body does; `{#- endproc #}` trims the rest of its end.
+
+module       = { SOI ~ ws ~ ((export_proc | export_value) ~ ws)* ~ EOI }
+export_value = { "export" ~ kw_end ~ ws ~ identifier ~ ws ~ "=" ~ ws ~ expr }
+export_proc    = { "export" ~ kw_end ~ ws ~ "proc" ~ kw_end ~ ws ~ identifier ~ ws ~ proc_params ~ proc_body ~ "{#" ~ trim_l? ~ ws ~ "endproc" ~ kw_end ~ ws ~ "#}" }
+proc_params    = { "(" ~ ws ~ (input_decl ~ (sep ~ input_decl)* ~ sep?)? ~ ws ~ ")" }
+proc_body      = { node* }
 
 /// The type vocabulary is small and closed: it names a *kind*, not a shape.
 /// Structural validation of the expanded document is serde's job.

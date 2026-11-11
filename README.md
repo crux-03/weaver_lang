@@ -27,7 +27,7 @@ line.
 Install with `cargo add weaver_lang` or:
 ```toml
 [dependencies]
-weaver_lang = "0.8"
+weaver_lang = "0.9"
 ```
 
 | feature  | default | what it adds |
@@ -842,7 +842,7 @@ giving up its shape.
 Enable the `wtn` feature:
 
 ```toml
-weaver_lang = { version = "0.8", features = ["wtn"] }
+weaver_lang = { version = "0.9", features = ["wtn"] }
 ```
 
 ```rust
@@ -977,6 +977,24 @@ An input with no `=` is required. Defaults are ordinary expressions, applied
 by the evaluator rather than by every host. Read the declarations off a parsed
 document with `doc.inputs`.
 
+`//` lines directly above a declaration are its documentation, available as
+`decl.doc` for a form to show beside the field. A blank line detaches them, and
+a comment after a declaration on the same line documents nothing:
+
+```
+#inputs
+// Whether the plugin should run automatically when sending a message
+auto: bool = false
+// A prompt that gets injected into the LLM every time the plugin runs
+prompt: string = "Change me"
+```
+
+To check a set of values against declarations without evaluating a document,
+as a settings form does before saving, call `bind_inputs(&doc.inputs,
+&values, &mut ctx, &registry)`. It returns every input bound, with defaults
+applied. Declarations, `bind_inputs` and `Ref<Kind>` validation belong to the
+`inputs` feature, which both `wtn` and `modules` enable.
+
 Declared inputs are reachable as the `input` scope:
 
 ```
@@ -1058,6 +1076,57 @@ which joins `true`, `false` and `none` as a word that cannot be read as a
 reference. `{{null}}` is the none literal, so a loop binding by that name is
 unreadable.
 
+### Modules
+
+A module is a list of exports: values, and processors written in the language
+itself (`export proc`), which templates call like any other processor. Enable the `modules` feature (independent of `wtn`; both pull in
+the shared `inputs` declarations):
+
+```toml
+weaver_lang = { version = "0.9", features = ["modules"] }
+```
+
+```
+export hit_table = [1, 2, 4, 8]
+
+// Parameters are declared like `#inputs`, doc comments included.
+export proc damage(base: number, mult: number = 1)
+  {# return {{input:base}} * {{input:mult}} #}
+{# endproc #}
+```
+
+```rust
+use weaver_lang::{CompiledModule, Registry, SimpleContext, render};
+
+let module = CompiledModule::compile(r#"
+export hit_table = [1, 2, 4, 8]
+export proc damage(base: number, mult: number = 1)
+  {# return {{input:base}} * {{input:mult}} #}
+{# endproc #}
+"#).unwrap();
+
+let mut ctx = SimpleContext::new();
+let values = module.values(&mut ctx, &Registry::new()).unwrap(); // {"hit_table": [1, 2, 4, 8]}
+
+let mut registry = Registry::new();
+registry.add_module("combat", module);
+assert_eq!(render("@[combat.damage(3, mult: 2)]", &mut ctx, &registry).unwrap(), "6");
+```
+
+A processor body is a text template. Its parameters are bound, checked and
+defaulted exactly as a WTN document's inputs are, and are read through the
+`input` scope. It returns what `{# return #}` gives it, or its rendered text if
+nothing does. As with a block body, the newline after the signature and the
+indent before `{# endproc #}` are dropped; `{#- endproc #}` trims the rest of the
+end. The body runs inside the caller's evaluation, with the caller's context,
+registry and limits, but it cannot see the caller's loop bindings. Unlike a
+registered processor it is not limited to pure computation: a body can run
+commands, since it has the caller's context.
+
+Exported values are not given a scope by the language. Read them with
+`values()` and expose them through your `EvalContext` under whatever scope
+suits the host.
+
 ## Limitations
 
 ### The language
@@ -1098,6 +1167,9 @@ shared.
 - The `input` scope belongs to the evaluator here and to the host in a text
   template, so the same reference resolves differently depending on which
   entry point parsed the document.
+- Module processors are not listed by `Registry::processor_signatures`, and
+  they shadow a registered processor of the same name. Calls nest at most 64
+  deep.
 - Expansion produces a `Value` and stops. Nothing checks that it matches the
   Rust type you are about to deserialize into; that is `serde`'s job.
 

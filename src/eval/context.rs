@@ -97,7 +97,7 @@ pub trait EvalContext: Any {
     /// The default accepts anything, so a host that does not use WTN
     /// (or does not need the check) is unaffected. Returning `Err` reports
     /// the failure against the declaration that asked for the value.
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     fn validate_input(&self, _kind: &str, _value: &Value) -> Result<(), EvalError> {
         Ok(())
     }

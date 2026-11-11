@@ -1,4 +1,4 @@
-//! Instantiating a WTN document.
+//! Declared inputs, and instantiating a WTN document.
 //!
 //! Expansion happens once, at instantiation: inputs are bound and checked,
 //! the document is evaluated, and what comes out is a plain [`Value`] the
@@ -8,12 +8,15 @@
 use std::collections::BTreeMap;
 
 use super::{EvalContext, EvalOptions, Evaluator};
-use crate::ast::doc::{InputDecl, InputType, ValueDoc};
+#[cfg(feature = "wtn")]
+use crate::ast::doc::ValueDoc;
+use crate::ast::doc::{InputDecl, InputType};
 use crate::ast::value::Value;
 use crate::error::{EvalError, EvalErrorKind};
 use crate::registry::Registry;
 
 /// Parse and expand a WTN document in one step.
+#[cfg(feature = "wtn")]
 pub fn expand_value_doc(
     source: &str,
     inputs: &BTreeMap<String, Value>,
@@ -51,6 +54,7 @@ pub fn expand_value_doc(
 /// .unwrap();
 /// assert_eq!(value.to_json(), r#"{"mode":"easy"}"#);
 /// ```
+#[cfg(feature = "wtn")]
 pub fn evaluate_value_doc(
     doc: &ValueDoc,
     inputs: &BTreeMap<String, Value>,
@@ -60,6 +64,7 @@ pub fn evaluate_value_doc(
     evaluate_value_doc_with_options(doc, inputs, ctx, registry, EvalOptions::new())
 }
 
+#[cfg(feature = "wtn")]
 pub fn evaluate_value_doc_with_options(
     doc: &ValueDoc,
     inputs: &BTreeMap<String, Value>,
@@ -68,14 +73,34 @@ pub fn evaluate_value_doc_with_options(
     options: EvalOptions,
 ) -> Result<Value, EvalError> {
     let mut evaluator = Evaluator::new(options);
-    let bound = bind_inputs(doc, inputs, &mut evaluator, ctx, registry)?;
+    let bound = bind(&doc.inputs, inputs, &mut evaluator, ctx, registry)?;
     evaluator.inputs = Some(bound);
     evaluator.eval_doc_value(&doc.value, ctx, registry)
 }
 
+/// Check supplied values against declarations, without evaluating a
+/// document: what a settings form calls before it saves.
+///
+/// Returns every declared input bound — the supplied value, or the
+/// declared default — and fails on a missing, undeclared or ill-typed one.
+pub fn bind_inputs(
+    decls: &[InputDecl],
+    supplied: &BTreeMap<String, Value>,
+    ctx: &mut impl EvalContext,
+    registry: &Registry,
+) -> Result<BTreeMap<String, Value>, EvalError> {
+    bind(
+        decls,
+        supplied,
+        &mut Evaluator::new(EvalOptions::new()),
+        ctx,
+        registry,
+    )
+}
+
 /// Bind every declared input, applying defaults and checking values.
-fn bind_inputs(
-    doc: &ValueDoc,
+pub(super) fn bind(
+    decls: &[InputDecl],
     supplied: &BTreeMap<String, Value>,
     evaluator: &mut Evaluator,
     ctx: &mut impl EvalContext,
@@ -84,7 +109,7 @@ fn bind_inputs(
     // A value for something the document never declared is a mistake worth
     // reporting: it is either a typo or a stale caller.
     for name in supplied.keys() {
-        if !doc.inputs.iter().any(|decl| &decl.name == name) {
+        if !decls.iter().any(|decl| &decl.name == name) {
             return Err(EvalError::new(
                 EvalErrorKind::UndefinedVariable,
                 format!("no such input: {name}"),
@@ -93,7 +118,7 @@ fn bind_inputs(
     }
 
     let mut bound = BTreeMap::new();
-    for decl in &doc.inputs {
+    for decl in decls {
         let value = match supplied.get(&decl.name) {
             Some(value) => value.clone(),
             None => match &decl.default {

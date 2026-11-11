@@ -19,12 +19,18 @@ use crate::error::{EvalError, EvalErrorKind};
 use crate::registry::{CallArgs, Registry};
 
 mod context;
-#[cfg(feature = "wtn")]
+#[cfg(feature = "inputs")]
 mod doc;
+#[cfg(feature = "modules")]
+mod module;
 
 pub use context::{EvalContext, SimpleContext};
+#[cfg(feature = "inputs")]
+pub use doc::bind_inputs;
 #[cfg(feature = "wtn")]
 pub use doc::{evaluate_value_doc, evaluate_value_doc_with_options, expand_value_doc};
+#[cfg(feature = "modules")]
+pub(crate) use module::evaluate_module_values;
 
 /// Evaluate a template against a context and registry, producing the final
 /// string output.
@@ -315,6 +321,10 @@ struct Evaluator {
     /// any other. In WTN the evaluator owns it, so a declared default
     /// is applied in one place rather than by every host.
     inputs: Option<BTreeMap<String, Value>>,
+    /// Module processors currently executing, to stop runaway recursion
+    /// before it overflows the stack.
+    #[cfg(feature = "modules")]
+    call_depth: usize,
 }
 
 impl Evaluator {
@@ -326,11 +336,13 @@ impl Evaluator {
             iteration_count: 0,
             flow: None,
             inputs: None,
+            #[cfg(feature = "modules")]
+            call_depth: 0,
         }
     }
 
     /// Evaluate one expression outside any template, for WTN.
-    #[cfg(feature = "wtn")]
+    #[cfg(feature = "inputs")]
     fn eval_doc_value(
         &mut self,
         expr: &Expr,
@@ -657,15 +669,20 @@ impl Evaluator {
 
             ExprKind::ProcessorCall(call) => {
                 let args = self.eval_call_args(&call.args, ctx, registry)?;
-                let result = registry
-                    .call_processor(&call.namespace, &call.name, args)
-                    .map_err(|e| {
-                        if e.span.is_none() {
-                            e.with_span(span)
-                        } else {
-                            e
-                        }
-                    });
+                #[cfg(feature = "modules")]
+                let result = match registry.module_processor(&call.namespace, &call.name) {
+                    Some(f) => self.call_module_processor(f, &call.namespace, args, ctx, registry),
+                    None => registry.call_processor(&call.namespace, &call.name, args),
+                };
+                #[cfg(not(feature = "modules"))]
+                let result = registry.call_processor(&call.namespace, &call.name, args);
+                let result = result.map_err(|e| {
+                    if e.span.is_none() {
+                        e.with_span(span)
+                    } else {
+                        e
+                    }
+                });
 
                 if self.options.lenient {
                     result.or_else(|_| Ok(Value::String(reconstruct_processor(call))))

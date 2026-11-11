@@ -6,8 +6,11 @@
 
 use super::expr::Expr;
 use super::span::Span;
+#[cfg(feature = "modules")]
+use super::template::Template;
 
 /// A parsed WTN document.
+#[cfg(feature = "wtn")]
 #[derive(Debug, Clone)]
 pub struct ValueDoc {
     /// Declarations from the `#inputs` block, in source order. Empty when
@@ -24,6 +27,8 @@ pub struct InputDecl {
     pub ty: InputType,
     /// The expression after `=`. An input without one is required.
     pub default: Option<Expr>,
+    /// The `//` lines directly above the declaration, without the `//`.
+    pub doc: Option<String>,
     /// The declaration as written, for reporting a bad or missing value
     /// against the line that asked for it.
     pub span: Span,
@@ -33,6 +38,43 @@ impl InputDecl {
     pub fn is_required(&self) -> bool {
         self.default.is_none()
     }
+}
+
+/// A parsed module: named values and processors for a host to expose.
+#[cfg(feature = "modules")]
+#[derive(Debug, Clone)]
+pub struct Module {
+    /// In source order. Names are unique.
+    pub exports: Vec<Export>,
+}
+
+#[cfg(feature = "modules")]
+#[derive(Debug, Clone)]
+pub enum Export {
+    /// `export name = expr`
+    Value { name: String, value: Expr },
+    /// `export proc name(params) body {# endproc #}`
+    Processor(ModuleProcessor),
+}
+
+#[cfg(feature = "modules")]
+impl Export {
+    pub fn name(&self) -> &str {
+        match self {
+            Export::Value { name, .. } => name,
+            Export::Processor(f) => &f.name,
+        }
+    }
+}
+
+/// A module processor (`export proc`). Its parameters bind the `input` scope of its body,
+/// exactly as a WTN document's `#inputs` do.
+#[cfg(feature = "modules")]
+#[derive(Debug, Clone)]
+pub struct ModuleProcessor {
+    pub name: String,
+    pub params: Vec<InputDecl>,
+    pub body: Template,
 }
 
 /// The closed type vocabulary an input may declare.

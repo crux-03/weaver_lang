@@ -9,7 +9,7 @@
 //!   arguments, and intermediate computation. Expression results are
 //!   coerced to strings only when they appear at the template level.
 
-#[cfg(feature = "wtn")]
+#[cfg(feature = "inputs")]
 pub mod doc;
 pub mod expr;
 pub mod span;
@@ -18,7 +18,11 @@ pub mod value;
 
 // Convenience re-exports
 #[cfg(feature = "wtn")]
-pub use doc::{InputDecl, InputType, ValueDoc};
+pub use doc::ValueDoc;
+#[cfg(feature = "modules")]
+pub use doc::{Export, Module, ModuleProcessor};
+#[cfg(feature = "inputs")]
+pub use doc::{InputDecl, InputType};
 pub use expr::*;
 pub use span::{Span, Spanned};
 pub use template::*;

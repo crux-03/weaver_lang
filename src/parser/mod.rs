@@ -10,7 +10,11 @@ use pest::Parser;
 use pest_derive::Parser;
 
 #[cfg(feature = "wtn")]
-use crate::ast::doc::{InputDecl, InputType, ValueDoc};
+use crate::ast::doc::ValueDoc;
+#[cfg(feature = "modules")]
+use crate::ast::doc::{Export, Module, ModuleProcessor};
+#[cfg(any(feature = "wtn", feature = "modules"))]
+use crate::ast::doc::{InputDecl, InputType};
 use crate::ast::expr::*;
 use crate::ast::span::{Span, Spanned};
 use crate::ast::template::*;
@@ -41,6 +45,10 @@ pub fn parse(source: &str) -> Result<Template, Vec<ParseError>> {
         }
     }
 
+    finish_template(nodes)
+}
+
+fn finish_template(nodes: Vec<Node>) -> Result<Template, Vec<ParseError>> {
     let mut template = Template { nodes };
     normalize_whitespace(&mut template);
 
@@ -159,7 +167,7 @@ pub fn parse_value_doc(source: &str) -> Result<ValueDoc, Vec<ParseError>> {
 
     for pair in doc.into_inner() {
         match pair.as_rule() {
-            Rule::inputs_block => inputs = build_inputs_block(pair)?,
+            Rule::inputs_block => inputs = build_input_decls(pair)?,
             Rule::expr => value = Some(build_expr(pair, Strings::Template)?),
             _ => {}
         }
@@ -171,18 +179,100 @@ pub fn parse_value_doc(source: &str) -> Result<ValueDoc, Vec<ParseError>> {
     })
 }
 
-#[cfg(feature = "wtn")]
-fn build_inputs_block(
-    pair: pest::iterators::Pair<Rule>,
-) -> Result<Vec<InputDecl>, Vec<ParseError>> {
+/// Parse a module: a list of `export` values and processors.
+///
+/// ```rust
+/// use weaver_lang::parse_module;
+///
+/// let module = parse_module(r#"
+/// export hit_table = [1, 2, 4, 8]
+///
+/// export proc damage(base: number, mult: number = 1)
+///   {# return {{input:base}} * {{input:mult}} #}
+/// {# endproc #}
+/// "#).unwrap();
+/// assert_eq!(module.exports.len(), 2);
+/// ```
+#[cfg(feature = "modules")]
+pub fn parse_module(source: &str) -> Result<Module, Vec<ParseError>> {
+    let pairs = WeaverParser::parse(Rule::module, source).map_err(|e| {
+        vec![ParseError::new(
+            pest_span_to_span(&e),
+            format!("parse error: {e}"),
+        )]
+    })?;
+
+    let mut exports: Vec<Export> = Vec::new();
+    for pair in pairs.into_iter().next().unwrap().into_inner() {
+        let span = pair_span(&pair);
+        let export = match pair.as_rule() {
+            Rule::export_value => {
+                let mut parts = pair.into_inner();
+                let name = parts.next().unwrap().as_str().to_string();
+                let value = build_expr(parts.next().unwrap(), Strings::Template)?;
+                Export::Value { name, value }
+            }
+            Rule::export_proc => {
+                let mut parts = pair.into_inner();
+                let name = parts.next().unwrap().as_str().to_string();
+                let params = build_input_decls(parts.next().unwrap())?;
+                let mut body = Template {
+                    nodes: build_nodes(parts.next().unwrap().into_inner())?,
+                };
+                strip_body_leading_newline(&mut body);
+                strip_body_trailing_indent(&mut body);
+                if parts.next().is_some() {
+                    trim_body_end(&mut body);
+                }
+                let body = finish_template(body.nodes)?;
+                Export::Processor(ModuleProcessor { name, params, body })
+            }
+            _ => continue,
+        };
+        if exports.iter().any(|e| e.name() == export.name()) {
+            return Err(vec![
+                ParseError::new(span, format!("duplicate export: {}", export.name()))
+                    .with_hint("each name may be exported only once"),
+            ]);
+        }
+        exports.push(export);
+    }
+    Ok(Module { exports })
+}
+
+/// The `//` lines directly above a declaration. `gap` is the source
+/// between the previous declaration (or the block's opening) and this one.
+#[cfg(any(feature = "wtn", feature = "modules"))]
+fn doc_comment(gap: &str) -> Option<String> {
+    let mut lines = gap.rsplit('\n');
+    // Text before the declaration on its own line means it is not the
+    // first thing on that line, so whatever is above documents something else.
+    if !lines.next()?.trim().is_empty() {
+        return None;
+    }
+    let mut doc: Vec<&str> = lines
+        .map_while(|l| l.trim().strip_prefix("//"))
+        .map(|l| l.strip_prefix(' ').unwrap_or(l).trim_end())
+        .collect();
+    doc.reverse();
+    (!doc.is_empty()).then(|| doc.join("\n"))
+}
+
+/// Declarations under `#inputs` or between a processor's parentheses.
+#[cfg(any(feature = "wtn", feature = "modules"))]
+fn build_input_decls(pair: pest::iterators::Pair<Rule>) -> Result<Vec<InputDecl>, Vec<ParseError>> {
     let mut decls: Vec<InputDecl> = Vec::new();
     let mut errors = Vec::new();
+    let source = pair.get_input();
+    let mut prev_end = pair.as_span().start();
 
     for decl_pair in pair.into_inner() {
         if decl_pair.as_rule() != Rule::input_decl {
             continue;
         }
         let span = pair_span(&decl_pair);
+        let doc = doc_comment(&source[prev_end..span.start]);
+        prev_end = span.end;
         let mut parts = decl_pair.into_inner();
         let name = parts.next().unwrap().as_str().to_string();
         let ty = build_input_type(parts.next().unwrap())?;
@@ -204,6 +294,7 @@ fn build_inputs_block(
             name,
             ty,
             default,
+            doc,
             span,
         });
     }
@@ -215,7 +306,7 @@ fn build_inputs_block(
     }
 }
 
-#[cfg(feature = "wtn")]
+#[cfg(any(feature = "wtn", feature = "modules"))]
 fn build_input_type(pair: pest::iterators::Pair<Rule>) -> Result<InputType, Vec<ParseError>> {
     let span = pair_span(&pair);
     match pair.as_rule() {
@@ -311,8 +402,8 @@ fn pair_span(pair: &pest::iterators::Pair<Rule>) -> Span {
 /// holds is parsed in text mode, so a string inside that is a plain literal
 /// again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// `Template` is only ever constructed by the WTN entry point.
-#[cfg_attr(not(feature = "wtn"), allow(dead_code))]
+// `Template` is only ever constructed by the WTN and module entry points.
+#[cfg_attr(not(any(feature = "wtn", feature = "modules")), allow(dead_code))]
 enum Strings {
     Literal,
     Template,

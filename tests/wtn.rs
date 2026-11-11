@@ -855,3 +855,46 @@ fn a_space_written_backwards_is_a_parse_error() {
         errors[0].message
     );
 }
+
+#[test]
+fn comment_lines_above_a_declaration_document_it() {
+    let doc = parse_value_doc(
+        r#"
+#inputs
+// Whether the plugin should run automatically
+// when sending a message
+auto: bool = false
+prompt: string = "Change me" // trailing, not documentation
+// detached by the blank line below
+
+count: number = 1
+// documents the next one only
+level: number = 1
+
+{}
+"#,
+    )
+    .unwrap();
+    let docs: Vec<_> = doc.inputs.iter().map(|d| d.doc.as_deref()).collect();
+    assert_eq!(
+        docs,
+        [
+            Some("Whether the plugin should run automatically\nwhen sending a message"),
+            None,
+            None,
+            Some("documents the next one only"),
+        ]
+    );
+}
+
+#[test]
+fn bind_inputs_checks_a_settings_map_without_a_document_value() {
+    let doc = parse_value_doc("#inputs\nauto: bool = false\n\n{}").unwrap();
+    let mut ctx = SimpleContext::new();
+    let bound = weaver_lang::bind_inputs(&doc.inputs, &BTreeMap::new(), &mut ctx, &Registry::new())
+        .unwrap();
+    assert_eq!(bound.get("auto"), Some(&Value::Bool(false)));
+
+    let bad = inputs([("auto", Value::String("yes".into()))]);
+    assert!(weaver_lang::bind_inputs(&doc.inputs, &bad, &mut ctx, &Registry::new()).is_err());
+}

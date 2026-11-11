@@ -73,12 +73,18 @@ mod parser;
 pub mod registry;
 
 #[cfg(feature = "wtn")]
-pub use ast::doc::{InputDecl, InputType, ValueDoc};
+pub use ast::doc::ValueDoc;
+#[cfg(feature = "modules")]
+pub use ast::doc::{Export, Module, ModuleProcessor};
+#[cfg(feature = "inputs")]
+pub use ast::doc::{InputDecl, InputType};
 pub use ast::expr::PathSegment;
 pub use ast::span::{Span, Spanned};
 pub use ast::template::Template;
 pub use ast::value::{PathError, Value};
 pub use error::{EvalError, EvalErrorKind, ParseError};
+#[cfg(feature = "inputs")]
+pub use eval::bind_inputs;
 pub use eval::{
     EvalContext, EvalOptions, SimpleContext, eval_expr_value, evaluate, evaluate_value,
     evaluate_value_with_options, evaluate_with_options,
@@ -87,6 +93,8 @@ pub use eval::{
 pub use eval::{evaluate_value_doc, evaluate_value_doc_with_options, expand_value_doc};
 #[cfg(feature = "macros")]
 pub use macros;
+#[cfg(feature = "modules")]
+pub use parser::parse_module;
 #[cfg(feature = "wtn")]
 pub use parser::parse_value_doc;
 pub use parser::{parse, parse_expr};
@@ -293,5 +301,53 @@ impl CompiledExpr {
     /// Access the underlying AST for inspection.
     pub fn ast(&self) -> &ast::Expr {
         &self.expr
+    }
+}
+
+/// A parsed module: exported values and processors.
+///
+/// Hand it to [`Registry::add_module`] to make its processors callable as
+/// `@[namespace.name(...)]`, and read its values with [`values`](Self::values).
+///
+/// ```rust
+/// use weaver_lang::{CompiledModule, Registry, SimpleContext, render};
+///
+/// let module = CompiledModule::compile(r#"
+/// export proc damage(base: number, mult: number = 1)
+///   {# return {{input:base}} * {{input:mult}} #}
+/// {# endproc #}
+/// "#).unwrap();
+///
+/// let mut registry = Registry::new();
+/// registry.add_module("combat", module);
+///
+/// let mut ctx = SimpleContext::new();
+/// let out = render("@[combat.damage(3, mult: 2)]", &mut ctx, &registry).unwrap();
+/// assert_eq!(out, "6");
+/// ```
+#[cfg(feature = "modules")]
+pub struct CompiledModule {
+    module: Module,
+}
+
+#[cfg(feature = "modules")]
+impl CompiledModule {
+    pub fn compile(source: &str) -> Result<Self, Vec<ParseError>> {
+        Ok(Self {
+            module: parse_module(source)?,
+        })
+    }
+
+    /// Evaluate every `export name = expr`, keyed by name.
+    pub fn values(
+        &self,
+        ctx: &mut impl EvalContext,
+        registry: &Registry,
+    ) -> Result<std::collections::BTreeMap<String, Value>, EvalError> {
+        eval::evaluate_module_values(&self.module, ctx, registry)
+    }
+
+    pub fn ast(&self) -> &Module {
+        &self.module
     }
 }
