@@ -75,7 +75,7 @@ pub mod registry;
 #[cfg(feature = "wtn")]
 pub use ast::doc::ValueDoc;
 #[cfg(feature = "modules")]
-pub use ast::doc::{Export, Module, ModuleProcessor};
+pub use ast::doc::{Export, Module, ModuleProcessor, ReturnType};
 #[cfg(feature = "inputs")]
 pub use ast::doc::{InputDecl, InputType};
 pub use ast::expr::PathSegment;
@@ -325,16 +325,20 @@ impl CompiledExpr {
 /// let out = render("@[combat.damage(3, mult: 2)]", &mut ctx, &registry).unwrap();
 /// assert_eq!(out, "6");
 /// ```
+///
+/// Cloning is cheap: the parsed module is shared, so compile once and hand a
+/// clone to each registry.
 #[cfg(feature = "modules")]
+#[derive(Clone)]
 pub struct CompiledModule {
-    module: Module,
+    module: std::sync::Arc<Module>,
 }
 
 #[cfg(feature = "modules")]
 impl CompiledModule {
     pub fn compile(source: &str) -> Result<Self, Vec<ParseError>> {
         Ok(Self {
-            module: parse_module(source)?,
+            module: std::sync::Arc::new(parse_module(source)?),
         })
     }
 
@@ -344,7 +348,18 @@ impl CompiledModule {
         ctx: &mut impl EvalContext,
         registry: &Registry,
     ) -> Result<std::collections::BTreeMap<String, Value>, EvalError> {
-        eval::evaluate_module_values(&self.module, ctx, registry)
+        self.values_with_options(ctx, registry, EvalOptions::new())
+    }
+
+    /// [`values`](Self::values) under resource limits. The limits are shared
+    /// by all of the module's values, not applied to each.
+    pub fn values_with_options(
+        &self,
+        ctx: &mut impl EvalContext,
+        registry: &Registry,
+        options: EvalOptions,
+    ) -> Result<std::collections::BTreeMap<String, Value>, EvalError> {
+        eval::evaluate_module_values(&self.module, ctx, registry, options)
     }
 
     pub fn ast(&self) -> &Module {

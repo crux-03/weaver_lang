@@ -384,7 +384,7 @@ pub struct Registry {
     kinds: std::collections::BTreeSet<String>,
     /// Modules by namespace; their processors answer `@[namespace.name()]`.
     #[cfg(feature = "modules")]
-    modules: HashMap<String, crate::ast::doc::Module>,
+    modules: HashMap<String, std::sync::Arc<crate::ast::doc::Module>>,
 }
 
 impl Registry {
@@ -474,9 +474,19 @@ impl Registry {
         self.commands.values().map(|c| c.signature()).collect()
     }
 
-    /// Every registered processor's signature, in unspecified order.
+    /// Every callable processor's signature, in unspecified order.
     pub fn processor_signatures(&self) -> Vec<ProcessorSignature> {
-        self.processors.values().map(|p| p.signature()).collect()
+        let signatures = self.processors.values().map(|p| p.signature());
+        #[cfg(feature = "modules")]
+        let signatures = signatures
+            .filter(|s| self.module_processor(&s.namespace, &s.name).is_none())
+            .chain(self.modules.iter().flat_map(|(namespace, module)| {
+                module.exports.iter().filter_map(move |e| match e {
+                    crate::ast::doc::Export::Processor(f) => Some(module_signature(namespace, f)),
+                    _ => None,
+                })
+            }));
+        signatures.collect()
     }
 
     /// One command's signature, or `None` if it is not registered.
@@ -486,6 +496,10 @@ impl Registry {
 
     /// One processor's signature, or `None` if it is not registered.
     pub fn processor_signature(&self, namespace: &str, name: &str) -> Option<ProcessorSignature> {
+        #[cfg(feature = "modules")]
+        if let Some(f) = self.module_processor(namespace, name) {
+            return Some(module_signature(namespace, f));
+        }
         self.processors
             .get(&format!("{namespace}.{name}"))
             .map(|p| p.signature())
@@ -528,6 +542,47 @@ impl Registry {
             }
             None => Err(EvalError::undefined_processor(namespace, name)),
         }
+    }
+}
+
+/// A module processor's signature: its doc comment as the description, its
+/// parameters as properties in declaration order, and its declared types
+/// narrowed to the [`ValueType`] that carries each.
+#[cfg(feature = "modules")]
+pub(crate) fn module_signature(
+    namespace: &str,
+    f: &crate::ast::doc::ModuleProcessor,
+) -> ProcessorSignature {
+    use crate::ast::doc::{InputType, ReturnType};
+    let value_type = |ty: &InputType| match ty {
+        InputType::String | InputType::Enum(_) => ValueType::String,
+        InputType::Number | InputType::Range(..) => ValueType::Number,
+        InputType::Bool => ValueType::Bool,
+        InputType::List(_) => ValueType::Array,
+        InputType::Object(_) | InputType::Span(..) => ValueType::Object,
+        // An id is whatever the host says one is.
+        InputType::Ref(_) => ValueType::Any,
+    };
+    let returns = match &f.returns {
+        None => ValueType::Any,
+        Some(ReturnType::None) => ValueType::None,
+        Some(ReturnType::Value(ty)) => value_type(ty),
+    };
+    ProcessorSignature {
+        namespace: namespace.to_string(),
+        name: f.name.clone(),
+        description: f.doc.clone().unwrap_or_default(),
+        returns,
+        properties: f
+            .params
+            .iter()
+            .map(|p| PropertyDef {
+                key: p.name.clone(),
+                description: p.doc.clone().unwrap_or_default(),
+                expected_type: Some(value_type(&p.ty)),
+                required: p.is_required(),
+            })
+            .collect(),
     }
 }
 

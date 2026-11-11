@@ -12,7 +12,7 @@ use pest_derive::Parser;
 #[cfg(feature = "wtn")]
 use crate::ast::doc::ValueDoc;
 #[cfg(feature = "modules")]
-use crate::ast::doc::{Export, Module, ModuleProcessor};
+use crate::ast::doc::{Export, Module, ModuleProcessor, ReturnType};
 #[cfg(any(feature = "wtn", feature = "modules"))]
 use crate::ast::doc::{InputDecl, InputType};
 use crate::ast::expr::*;
@@ -203,29 +203,71 @@ pub fn parse_module(source: &str) -> Result<Module, Vec<ParseError>> {
     })?;
 
     let mut exports: Vec<Export> = Vec::new();
+    let mut prev_end = 0;
     for pair in pairs.into_iter().next().unwrap().into_inner() {
         let span = pair_span(&pair);
+        let doc = doc_comment(&source[prev_end..span.start]);
+        prev_end = span.end;
         let export = match pair.as_rule() {
             Rule::export_value => {
                 let mut parts = pair.into_inner();
-                let name = parts.next().unwrap().as_str().to_string();
+                let name = parts.next().unwrap();
                 let value = build_expr(parts.next().unwrap(), Strings::Template)?;
-                Export::Value { name, value }
+                Export::Value {
+                    name: name.as_str().to_string(),
+                    value,
+                    doc,
+                    name_span: pair_span(&name),
+                    span,
+                }
             }
             Rule::export_proc => {
                 let mut parts = pair.into_inner();
-                let name = parts.next().unwrap().as_str().to_string();
-                let params = build_input_decls(parts.next().unwrap())?;
+                let name = parts.next().unwrap();
+                let params = parts.next().unwrap();
+                let mut signature = Span::new(span.start, params.as_span().end());
+                let params = build_input_decls(params)?;
+                let returns = match parts.peek() {
+                    Some(p) if p.as_rule() == Rule::proc_returns => {
+                        let arrow = parts.next().unwrap();
+                        let arrow_span = pair_span(&arrow);
+                        signature.end = arrow_span.end;
+                        Some(match arrow.into_inner().next() {
+                            Some(ty) if ty.as_rule() == Rule::none_type => ReturnType::None,
+                            Some(ty) => ReturnType::Value(build_input_type(ty)?),
+                            None => {
+                                return Err(vec![
+                                    ParseError::new(
+                                        arrow_span,
+                                        "expected a return type after `->`",
+                                    )
+                                    .with_hint("for example: -> number, or -> none"),
+                                ]);
+                            }
+                        })
+                    }
+                    _ => None,
+                };
                 let mut body = Template {
                     nodes: build_nodes(parts.next().unwrap().into_inner())?,
                 };
+                dedent_body(&mut body);
                 strip_body_leading_newline(&mut body);
                 strip_body_trailing_indent(&mut body);
+                strip_body_trailing_newline(&mut body);
                 if parts.next().is_some() {
                     trim_body_end(&mut body);
                 }
                 let body = finish_template(body.nodes)?;
-                Export::Processor(ModuleProcessor { name, params, body })
+                Export::Processor(ModuleProcessor {
+                    name: name.as_str().to_string(),
+                    params,
+                    returns,
+                    body,
+                    doc,
+                    name_span: pair_span(&name),
+                    span: signature,
+                })
             }
             _ => continue,
         };
@@ -1641,6 +1683,83 @@ fn strip_body_trailing_indent(template: &mut Template) {
         && ws > 0
     {
         text.truncate(text.len() - ws);
+    }
+}
+
+/// Drop the newline ending a processor body's last line. It belongs to the
+/// `{# endproc #}` line, as the newline after the signature belongs to that.
+#[cfg(feature = "modules")]
+fn strip_body_trailing_newline(template: &mut Template) {
+    if let Some(last) = template.nodes.last_mut()
+        && let NodeKind::Literal(text) = &mut last.node
+        && text.ends_with('\n')
+    {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+}
+
+/// Remove the indentation every line of a processor body shares, so a body
+/// indented under its signature does not carry that indent into its text.
+#[cfg(feature = "modules")]
+fn dedent_body(template: &mut Template) {
+    let ends_in_literal = matches!(
+        template.nodes.last(),
+        Some(node) if matches!(node.node, NodeKind::Literal(_))
+    );
+    let mut texts = Vec::new();
+    body_literals(template, &mut texts);
+
+    let mut indent = usize::MAX;
+    for (n, text) in texts.iter().enumerate() {
+        for (i, _) in text.match_indices('\n') {
+            let rest = &text[i + 1..];
+            let line = rest.trim_start_matches([' ', '\t']);
+            // An empty remainder is a line that goes on in the next node,
+            // unless nothing follows but `{# endproc #}`.
+            let endproc_line = line.is_empty() && ends_in_literal && n + 1 == texts.len();
+            if !line.starts_with(['\n', '\r']) && !endproc_line {
+                indent = indent.min(rest.len() - line.len());
+            }
+        }
+    }
+    if indent == 0 || indent == usize::MAX {
+        return;
+    }
+
+    for text in texts {
+        let mut lines = text.split('\n');
+        let mut out = lines.next().unwrap_or_default().to_string();
+        for line in lines {
+            let ws = line.len() - line.trim_start_matches([' ', '\t']).len();
+            out.push('\n');
+            out.push_str(&line[ws.min(indent)..]);
+        }
+        *text = out;
+    }
+}
+
+/// Every literal's text in a body, nested block bodies included, in source
+/// order.
+#[cfg(feature = "modules")]
+fn body_literals<'a>(template: &'a mut Template, out: &mut Vec<&'a mut String>) {
+    for node in &mut template.nodes {
+        match &mut node.node {
+            NodeKind::Literal(text) => out.push(text),
+            NodeKind::IfBlock(block) => {
+                body_literals(&mut block.body, out);
+                for elif in &mut block.elif_branches {
+                    body_literals(&mut elif.body, out);
+                }
+                if let Some(else_body) = &mut block.else_body {
+                    body_literals(else_body, out);
+                }
+            }
+            NodeKind::ForEach(block) => body_literals(&mut block.body, out),
+            _ => {}
+        }
     }
 }
 

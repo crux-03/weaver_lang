@@ -11,6 +11,7 @@ use super::{EvalContext, EvalOptions, Evaluator};
 #[cfg(feature = "wtn")]
 use crate::ast::doc::ValueDoc;
 use crate::ast::doc::{InputDecl, InputType};
+use crate::ast::span::Span;
 use crate::ast::value::Value;
 use crate::error::{EvalError, EvalErrorKind};
 use crate::registry::Registry;
@@ -133,7 +134,14 @@ pub(super) fn bind(
             },
         };
 
-        check_value(&value, &decl.ty, decl, ctx, registry)?;
+        check_value(
+            &value,
+            &decl.ty,
+            format_args!("input {}", decl.name),
+            decl.span,
+            ctx,
+            registry,
+        )?;
         bound.insert(decl.name.clone(), value);
     }
     Ok(bound)
@@ -144,16 +152,17 @@ pub(super) fn bind(
 /// The language checks the shapes it named — string, number, bool, enum
 /// membership, bounds, list-of, object-of — and hands `Ref<Kind>` to the
 /// host, which is the only party that can say whether an id resolves to a
-/// live entity.
-fn check_value(
+/// live entity. `subject` names what is being checked, for the message.
+pub(super) fn check_value(
     value: &Value,
     ty: &InputType,
-    decl: &InputDecl,
+    subject: std::fmt::Arguments,
+    span: Span,
     ctx: &impl EvalContext,
     registry: &Registry,
 ) -> Result<(), EvalError> {
     let mismatch =
-        || Err(EvalError::type_error(&ty.to_string(), value.type_name()).with_span(decl.span));
+        || Err(EvalError::type_error(&ty.to_string(), value.type_name()).with_span(span));
 
     match ty {
         InputType::String if !matches!(value, Value::String(_)) => mismatch(),
@@ -164,8 +173,7 @@ fn check_value(
             Some(got) => Err(EvalError::new(
                 EvalErrorKind::TypeError,
                 format!(
-                    "input {}: {got:?} is not one of {}",
-                    decl.name,
+                    "{subject}: {got:?} is not one of {}",
                     variants
                         .iter()
                         .map(|v| format!("{v:?}"))
@@ -173,16 +181,16 @@ fn check_value(
                         .join(", ")
                 ),
             )
-            .with_span(decl.span)),
+            .with_span(span)),
             None => mismatch(),
         },
         InputType::Range(lo, hi) => match value.as_number() {
             Some(n) if n >= *lo && n <= *hi => Ok(()),
             Some(n) => Err(EvalError::new(
                 EvalErrorKind::TypeError,
-                format!("input {}: {n} is outside {ty}", decl.name),
+                format!("{subject}: {n} is outside {ty}"),
             )
-            .with_span(decl.span)),
+            .with_span(span)),
             None => mismatch(),
         },
         InputType::Span(lo, hi) => {
@@ -198,11 +206,10 @@ fn check_value(
                 // Exactly the two handles, in the order they are dragged.
                 Some((from, to)) if map.len() == 2 => {
                     let bad = |what: String| {
-                        Err(EvalError::new(
-                            EvalErrorKind::TypeError,
-                            format!("input {}: {what}", decl.name),
+                        Err(
+                            EvalError::new(EvalErrorKind::TypeError, format!("{subject}: {what}"))
+                                .with_span(span),
                         )
-                        .with_span(decl.span))
                     };
                     if from > to {
                         bad(format!("from {from} is above to {to}"))
@@ -219,13 +226,13 @@ fn check_value(
             Some(map) => {
                 for (name, field_ty) in fields {
                     match map.get(name) {
-                        Some(field) => check_value(field, field_ty, decl, ctx, registry)?,
+                        Some(field) => check_value(field, field_ty, subject, span, ctx, registry)?,
                         None => {
                             return Err(EvalError::new(
                                 EvalErrorKind::TypeError,
-                                format!("input {}: missing field {name} ({field_ty})", decl.name),
+                                format!("{subject}: missing field {name} ({field_ty})"),
                             )
-                            .with_span(decl.span));
+                            .with_span(span));
                         }
                     }
                 }
@@ -234,9 +241,9 @@ fn check_value(
                 match map.keys().find(|k| !fields.iter().any(|(n, _)| n == *k)) {
                     Some(extra) => Err(EvalError::new(
                         EvalErrorKind::TypeError,
-                        format!("input {}: no such field: {extra}", decl.name),
+                        format!("{subject}: no such field: {extra}"),
                     )
-                    .with_span(decl.span)),
+                    .with_span(span)),
                     None => Ok(()),
                 }
             }
@@ -245,7 +252,7 @@ fn check_value(
         InputType::List(inner) => match value.as_array() {
             Some(items) => {
                 for item in items {
-                    check_value(item, inner, decl, ctx, registry)?;
+                    check_value(item, inner, subject, span, ctx, registry)?;
                 }
                 Ok(())
             }
@@ -257,11 +264,11 @@ fn check_value(
                     EvalErrorKind::UndefinedCallable,
                     format!("unknown entity kind: {kind}"),
                 )
-                .with_span(decl.span));
+                .with_span(span));
             }
             ctx.validate_input(kind, value).map_err(|e| {
                 if e.span.is_none() {
-                    e.with_span(decl.span)
+                    e.with_span(span)
                 } else {
                     e
                 }

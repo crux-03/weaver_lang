@@ -20,7 +20,7 @@ pub mod value;
 #[cfg(feature = "wtn")]
 pub use doc::ValueDoc;
 #[cfg(feature = "modules")]
-pub use doc::{Export, Module, ModuleProcessor};
+pub use doc::{Export, Module, ModuleProcessor, ReturnType};
 #[cfg(feature = "inputs")]
 pub use doc::{InputDecl, InputType};
 pub use expr::*;

@@ -740,6 +740,7 @@ impl WeaverCommand for MyCommand {
 
 `Registry::command_signatures()` and `processor_signatures()` return what has
 been registered: names, parameters, descriptions and declared return types.
+[Module](#modules) processors are listed too, described by their doc comments.
 Enable the `serde` feature to serialize that metadata and ship it to an editor
 frontend for autocompletion.
 
@@ -1087,13 +1088,23 @@ weaver_lang = { version = "0.9", features = ["modules"] }
 ```
 
 ```
+// Damage per tier.
 export hit_table = [1, 2, 4, 8]
 
-// Parameters are declared like `#inputs`, doc comments included.
-export proc damage(base: number, mult: number = 1)
+// A hit after its multiplier.
+// Does not round.
+export proc damage(
+  // The unmodified hit
+  base: number
+  mult: number = 1
+)
   {# return {{input:base}} * {{input:mult}} #}
 {# endproc #}
 ```
+
+`//` lines directly above an export are its documentation, by the same rule as
+an [input declaration's](#declared-inputs): a blank line detaches them.
+Parameters are declared like `#inputs`, doc comments included.
 
 ```rust
 use weaver_lang::{CompiledModule, Registry, SimpleContext, render};
@@ -1116,16 +1127,63 @@ assert_eq!(render("@[combat.damage(3, mult: 2)]", &mut ctx, &registry).unwrap(),
 A processor body is a text template. Its parameters are bound, checked and
 defaulted exactly as a WTN document's inputs are, and are read through the
 `input` scope. It returns what `{# return #}` gives it, or its rendered text if
-nothing does. As with a block body, the newline after the signature and the
-indent before `{# endproc #}` are dropped; `{#- endproc #}` trims the rest of the
-end. The body runs inside the caller's evaluation, with the caller's context,
+nothing does. The body runs inside the caller's evaluation, with the caller's context,
 registry and limits, but it cannot see the caller's loop bindings. Unlike a
 registered processor it is not limited to pure computation: a body can run
 commands, since it has the caller's context.
 
+A body may be indented under its signature. The indentation its lines share is
+removed, along with the newline after the signature and the one before
+`{# endproc #}`, so a one-line body is exactly its text:
+
+```
+export proc loud(s: string)
+  {{input:s}}!
+{# endproc #}
+```
+
+`A @[lore.loud("WYRM")] sleeps.` renders as `A WYRM! sleeps.`. Indentation
+beyond the shared part is kept, blank lines do not count toward it, and
+`{#- endproc #}` trims all whitespace from the end of the body.
+
+A processor may declare what it returns, on the line its parameters close on:
+
+```
+export proc damage(base: number, mult: number = 1) -> number
+  {# return {{input:base}} * {{input:mult}} #}
+{# endproc #}
+
+export proc announce(text: string) -> none
+  $[log({{input:text}})]
+  {# return #}
+{# endproc #}
+```
+
+The type is any an input may declare, or `none` for a processor that returns
+nothing. It is optional, and a processor without one may return anything. The
+value is checked each time the processor returns, by the rules an input is
+checked by and with no coercion: a body that ends without `{# return #}`
+yields its text, which is a `string` even when that text is `12`. A mismatch
+is a type error at the call. The check runs on return rather than when the
+module is compiled, so a wrong annotation surfaces the first time the
+processor is called.
+
+`add_module` takes the module by value, and a `CompiledModule` is cheap to
+clone: compile once and hand a clone to each registry. The registry then
+describes the module's processors like any others. `processor_signatures()`
+includes them, with the export's doc comment as the description, each
+parameter's as that property's, and the declared types as `expected_type` and
+`returns` (`any` when no return type is declared). A signature's types are
+coarser than the declarations: `[number]` is an `array`, `range(0, 3)` a
+`number`, `Ref<Kind>` is `any`. The exact types are on the AST. On the AST (`module.ast()`), every export
+carries its `doc`, the `name_span` of its name and a `span` covering the
+signature of a processor or the whole of a value.
+
 Exported values are not given a scope by the language. Read them with
 `values()` and expose them through your `EvalContext` under whatever scope
-suits the host.
+suits the host. `values()` evaluates without limits; when the module's source
+is not trusted, use `values_with_options(&mut ctx, &registry, opts)` so that
+[`EvalOptions`](#evaluation-options) caps what an export may compute.
 
 ## Limitations
 
@@ -1167,9 +1225,8 @@ shared.
 - The `input` scope belongs to the evaluator here and to the host in a text
   template, so the same reference resolves differently depending on which
   entry point parsed the document.
-- Module processors are not listed by `Registry::processor_signatures`, and
-  they shadow a registered processor of the same name. Calls nest at most 64
-  deep.
+- Module processors shadow a registered processor of the same name. Calls
+  nest at most 64 deep.
 - Expansion produces a `Value` and stops. Nothing checks that it matches the
   Rust type you are about to deserialize into; that is `serde`'s job.
 

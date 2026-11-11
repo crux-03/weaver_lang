@@ -52,7 +52,16 @@ pub struct Module {
 #[derive(Debug, Clone)]
 pub enum Export {
     /// `export name = expr`
-    Value { name: String, value: Expr },
+    Value {
+        name: String,
+        value: Expr,
+        /// The `//` lines directly above the export, without the `//`.
+        doc: Option<String>,
+        /// The name alone.
+        name_span: Span,
+        /// The whole export, `export` through the end of the expression.
+        span: Span,
+    },
     /// `export proc name(params) body {# endproc #}`
     Processor(ModuleProcessor),
 }
@@ -74,7 +83,26 @@ impl Export {
 pub struct ModuleProcessor {
     pub name: String,
     pub params: Vec<InputDecl>,
+    /// The type after `->`. A processor without one may return anything.
+    pub returns: Option<ReturnType>,
     pub body: Template,
+    /// The `//` lines directly above the export, without the `//`.
+    pub doc: Option<String>,
+    /// The name alone.
+    pub name_span: Span,
+    /// The signature, `export` through the closing `)` or the return type.
+    pub span: Span,
+}
+
+/// What a module processor declares after `->`.
+#[cfg(feature = "modules")]
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReturnType {
+    /// `-> none` — the processor returns nothing. Not an input type: there
+    /// is no form field for the absence of a value.
+    None,
+    /// Any type an input may declare, checked the same way.
+    Value(InputType),
 }
 
 /// The closed type vocabulary an input may declare.

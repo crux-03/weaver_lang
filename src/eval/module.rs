@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use super::doc::bind;
+use super::doc::{bind, check_value};
 use super::{EvalContext, EvalOptions, Evaluator};
-use crate::ast::doc::{Export, Module, ModuleProcessor};
+use crate::ast::doc::{Export, Module, ModuleProcessor, ReturnType};
 use crate::ast::value::Value;
 use crate::error::{EvalError, EvalErrorKind};
-use crate::registry::{CallArgs, ProcessorSignature, PropertyDef, Registry, ValueType};
+use crate::registry::{CallArgs, Registry, module_signature};
 
 /// How deep module processors may call each other.
 const MAX_CALL_DEPTH: usize = 64;
@@ -17,11 +17,12 @@ pub(crate) fn evaluate_module_values(
     module: &Module,
     ctx: &mut impl EvalContext,
     registry: &Registry,
+    options: EvalOptions,
 ) -> Result<BTreeMap<String, Value>, EvalError> {
-    let mut evaluator = Evaluator::new(EvalOptions::new());
+    let mut evaluator = Evaluator::new(options);
     let mut out = BTreeMap::new();
     for export in &module.exports {
-        if let Export::Value { name, value } = export {
+        if let Export::Value { name, value, .. } = export {
             out.insert(
                 name.clone(),
                 evaluator.eval_doc_value(value, ctx, registry)?,
@@ -50,22 +51,7 @@ impl Evaluator {
         }
         // Positional arguments are named in parameter order, by the same
         // rules a registered processor follows.
-        let signature = ProcessorSignature {
-            namespace: namespace.to_string(),
-            name: f.name.clone(),
-            description: String::new(),
-            returns: ValueType::Any,
-            properties: f
-                .params
-                .iter()
-                .map(|p| PropertyDef {
-                    key: p.name.clone(),
-                    description: p.doc.clone().unwrap_or_default(),
-                    expected_type: None,
-                    required: p.is_required(),
-                })
-                .collect(),
-        };
+        let signature = module_signature(namespace, f);
         let supplied = args
             .into_properties(Some(&signature), namespace, &f.name)?
             .into_iter()
@@ -81,6 +67,22 @@ impl Evaluator {
         self.call_depth -= 1;
         self.scopes = scopes;
         self.inputs = inputs;
-        result
+
+        let value = result?;
+        match &f.returns {
+            Some(ReturnType::None) if value != Value::None => {
+                return Err(EvalError::type_error("none", value.type_name()).with_span(f.span));
+            }
+            Some(ReturnType::Value(ty)) => check_value(
+                &value,
+                ty,
+                format_args!("return value of {}", f.name),
+                f.span,
+                ctx,
+                registry,
+            )?,
+            _ => {}
+        }
+        Ok(value)
     }
 }

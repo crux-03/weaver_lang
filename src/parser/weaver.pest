@@ -37,13 +37,20 @@ input_decl = { identifier ~ ws ~ ":" ~ ws ~ input_type ~ (ws ~ "=" ~ ws ~ expr)?
 // A third entry rule: a list of exports. A value is an expression, as in a
 // WTN document; a processor's parameters are `#inputs` declarations and its
 // body is a text-mode template, closed by `{# endproc #}`. The body loses the
-// newline ending the signature line and the indent before `{# endproc #}`, as
-// a block body does; `{#- endproc #}` trims the rest of its end.
+// newline ending the signature line, the indentation its lines share, and the
+// `{# endproc #}` line with the newline before it; `{#- endproc #}` trims the
+// rest of its end. `//` lines directly above an export are its documentation,
+// read back from the source as an input declaration's are.
 
 module       = { SOI ~ ws ~ ((export_proc | export_value) ~ ws)* ~ EOI }
 export_value = { "export" ~ kw_end ~ ws ~ identifier ~ ws ~ "=" ~ ws ~ expr }
-export_proc    = { "export" ~ kw_end ~ ws ~ "proc" ~ kw_end ~ ws ~ identifier ~ ws ~ proc_params ~ proc_body ~ "{#" ~ trim_l? ~ ws ~ "endproc" ~ kw_end ~ ws ~ "#}" }
+export_proc    = { "export" ~ kw_end ~ ws ~ "proc" ~ kw_end ~ ws ~ identifier ~ ws ~ proc_params ~ proc_returns? ~ proc_body ~ "{#" ~ trim_l? ~ ws ~ "endproc" ~ kw_end ~ ws ~ "#}" }
 proc_params    = { "(" ~ ws ~ (input_decl ~ (sep ~ input_decl)* ~ sep?)? ~ ws ~ ")" }
+/// `-> number` on the line the parameters close on. The type is optional in
+/// the grammar so that the builder can report an arrow with nothing valid
+/// after it, rather than the arrow silently becoming body text.
+proc_returns   = { ws_inline ~ "->" ~ ws_inline ~ (none_type | input_type)? }
+none_type      = { "none" ~ kw_end }
 proc_body      = { node* }
 
 /// The type vocabulary is small and closed: it names a *kind*, not a shape.
